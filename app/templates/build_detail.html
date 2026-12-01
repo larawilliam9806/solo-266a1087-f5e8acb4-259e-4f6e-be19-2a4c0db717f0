@@ -6,68 +6,122 @@
 <h1>{{ build.name }} <span class="hint">#{{ build.id }}</span></h1>
 <p class="sub">
   {{ build.project }} · {{ build.branch or '—' }} · {{ build.status|status_label }} ·
-  {{ build.log_count }} 条日志 / {{ build.total_bytes|size }}
+  {{ build.log_count }} 条日志
 </p>
 
-<div class="two-col">
-  <section class="panel">
+{% if build.is_moved_out %}
+  {# ============ 已移出操作台：停止显示日志正文，只给恢复入口与截止时间 ============ #}
+  <div class="panel" style="border-left:4px solid var(--warn)">
     <div class="row" style="justify-content:space-between">
       <div>
-        状态：{{ build_state(build) }}
-        <div class="hint">构建到期：{{ build.expires_at|dt }}（{{ build.expires_at|remaining }}）</div>
-        <div class="hint">整组日志共 {{ build.log_count }} 条，删除时一起删除</div>
-      </div>
-      <div class="row">
-        {% if build.guard and build.guard.state == 'open' %}
-          {% if build.guard.actor == g.user.username %}
-            <form class="inline" method="post" action="{{ url_for('main.guard_commit', build_id=build.id) }}">
-              <button class="btn-primary" type="submit">提交保全</button>
-            </form>
-            <form class="inline" method="post" action="{{ url_for('main.guard_rollback', build_id=build.id) }}">
-              <button class="btn-danger" type="submit">回滚保全</button>
-            </form>
-          {% else %}
-            <span class="hint">保全事务由 {{ build.guard.actor }} 开启</span>
-          {% endif %}
-        {% elif build.guard and build.guard.state == 'committed' %}
-          <span class="hint">该组日志已保全，清理会整组跳过。</span>
+        <div>{{ build_state(build) }}</div>
+        <div class="hint">移出时间：{{ build.moved_out_at|dt }} · 所属批次
+          {% if build.moved_out_run_id %}
+            <a href="{{ url_for('main.run_detail', run_id=build.moved_out_run_id) }}">#{{ build.moved_out_run_id }}</a>
+          {% else %}—{% endif %}
+        </div>
+        {% if build.is_recovered %}
+          <div class="hint" style="color:var(--ok)">
+            已由 {{ build.recovered_by or '系统' }} 于 {{ build.recovered_at|dt }} 整组恢复，日志重新可查且已自动保全。
+          </div>
+        {% elif build.recovery_expired %}
+          <div class="hint" style="color:var(--danger)">
+            恢复截止 {{ build.recover_deadline|dt }}，已超期且未恢复；后续清理批次将永久删除整组日志，本页不再显示正文。
+          </div>
         {% else %}
-          <form method="post" action="{{ url_for('main.guard_begin', build_id=build.id) }}" class="row">
-            <input name="reason" type="text" placeholder="保全原因（可选，如工单号）" style="width:220px">
-            <button class="btn-primary" type="submit">开启保全事务</button>
+          <div class="hint">恢复截止：{{ build.recover_deadline|dt }}（{{ build.recover_deadline|remaining }}），同一组只能恢复一次。</div>
+        {% endif %}
+      </div>
+      <div>
+        {% if not build.is_recovered and not build.recovery_expired %}
+          <form method="post" action="{{ url_for('main.recover', build_id=build.id) }}">
+            <input type="hidden" name="next" value="{{ request.path }}">
+            <button class="btn-primary" type="submit">整组恢复（沿用原编号与链接）</button>
           </form>
         {% endif %}
       </div>
     </div>
-  </section>
+  </div>
 
-  <section class="panel">
-    <h2 style="margin-top:0">保全事务记录</h2>
-    {% if history %}
-      <ul class="plain">
-        {% for h in history %}
-          <li>
-            {{ guard_badge(h) }} <span class="hint">#{{ h.id }}</span>
-            <div class="hint">{{ h.actor }} 开启于 {{ h.opened_at|dt }}
-              {% if h.resolved_at %}· {{ h.resolved_by }} 结束于 {{ h.resolved_at|dt }}{% endif %}
-            </div>
-            {% if h.reason %}<div class="hint">原因：{{ h.reason }}</div>{% endif %}
-          </li>
-        {% endfor %}
-      </ul>
+  <h2>日志正文</h2>
+  <div class="panel">
+    {% if build.is_recovered %}
+      {% for log in logs %}
+        <div class="hint">#{{ log.seq }} · {{ log.bytes }} B · 到期 {{ log.expires_at|dt }}</div>
+        <pre class="log">{{ log.content }}</pre>
+      {% else %}
+        <p class="hint">该构建没有日志。</p>
+      {% endfor %}
     {% else %}
-      <p class="hint">尚未对本次构建使用保全事务。</p>
+      <p class="hint">
+        该构建已整组移出操作台，共 {{ build.log_count }} 条日志，正文已停止显示；
+        数据仍完整保留，{% if build.recovery_expired %}但已超过恢复截止时间，无法再恢复。
+        {% else %}请在恢复截止前点击上方「整组恢复」找回。{% endif %}
+      </p>
     {% endif %}
-  </section>
-</div>
+  </div>
+{% else %}
+  {# ============ 仍在操作台：原有保全与日志展示 ============ #}
+  <div class="two-col">
+    <section class="panel">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          状态：{{ build_state(build) }}
+          <div class="hint">构建到期：{{ build.expires_at|dt }}（{{ build.expires_at|remaining }}）</div>
+          <div class="hint">整组日志共 {{ build.log_count }} 条，移出/永久删除时整组一起处理</div>
+        </div>
+        <div class="row">
+          {% if build.guard and build.guard.state == 'open' %}
+            {% if build.guard.actor == g.user.username %}
+              <form class="inline" method="post" action="{{ url_for('main.guard_commit', build_id=build.id) }}">
+                <button class="btn-primary" type="submit">提交保全</button>
+              </form>
+              <form class="inline" method="post" action="{{ url_for('main.guard_rollback', build_id=build.id) }}">
+                <button class="btn-danger" type="submit">回滚保全</button>
+              </form>
+            {% else %}
+              <span class="hint">保全事务由 {{ build.guard.actor }} 开启</span>
+            {% endif %}
+          {% elif build.guard and build.guard.is_committed %}
+            <span class="hint">该组日志已保全，清理会整组跳过。</span>
+          {% else %}
+            <form method="post" action="{{ url_for('main.guard_begin', build_id=build.id) }}" class="row">
+              <input name="reason" type="text" placeholder="保全原因（可选，如工单号）" style="width:220px">
+              <button class="btn-primary" type="submit">开启保全事务</button>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    </section>
 
-<h2>日志（整组 {{ logs|length }} 条）</h2>
-<div class="panel">
-  {% for log in logs %}
-    <div class="hint">#{{ log.seq }} · {{ log.bytes }} B · 到期 {{ log.expires_at|dt }}</div>
-    <pre class="log">{{ log.content }}</pre>
-  {% else %}
-    <p class="hint">该构建没有日志。</p>
-  {% endfor %}
-</div>
+    <section class="panel">
+      <h2 style="margin-top:0">保全事务记录</h2>
+      {% if history %}
+        <ul class="plain">
+          {% for h in history %}
+            <li>
+              {{ guard_badge(h) }} <span class="hint">#{{ h.id }}</span>
+              <div class="hint">{{ h.actor }} 开启于 {{ h.opened_at|dt }}
+                {% if h.resolved_at %}· {{ h.resolved_by }} 结束于 {{ h.resolved_at|dt }}{% endif %}
+              </div>
+              {% if h.reason %}<div class="hint">原因：{{ h.reason }}</div>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="hint">尚未对本次构建使用保全事务。</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <h2>日志（整组 {{ logs|length }} 条）</h2>
+  <div class="panel">
+    {% for log in logs %}
+      <div class="hint">#{{ log.seq }} · {{ log.bytes }} B · 到期 {{ log.expires_at|dt }}</div>
+      <pre class="log">{{ log.content }}</pre>
+    {% else %}
+      <p class="hint">该构建没有日志。</p>
+    {% endfor %}
+  </div>
+{% endif %}
 {% endblock %}

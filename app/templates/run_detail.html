@@ -1,43 +1,50 @@
 {% extends "base.html" %}
+{% from "_macros.html" import recovery_cell %}
 {% block title %}批次 #{{ run.id }} · 清理详情{% endblock %}
 {% block content %}
 <p><a href="{{ url_for('main.index') }}">← 返回操作台</a></p>
 <h1>清理批次 #{{ run.id }}</h1>
 <p class="sub">
   执行人 {{ run.actor }} · 开始 {{ run.started_at|dt }}{% if run.finished_at %} · 结束 {{ run.finished_at|dt }}{% endif %} ·
-  每批上限 {{ run.batch_limit }}
+  每批上限 {{ run.batch_limit }}（按新移出构建数计算）
 </p>
 
 <div class="grid stats">
-  <div class="stat"><div class="num">{{ run.deleted_builds }}</div><div class="k">整组删除构建数</div></div>
-  <div class="stat"><div class="num">{{ run.deleted_logs }}</div><div class="k">删除日志条数</div></div>
+  <div class="stat"><div class="num">{{ run.deleted_builds }}</div><div class="k">整组移出构建数</div></div>
+  <div class="stat"><div class="num">{{ run.deleted_logs }}</div><div class="k">移出日志条数</div></div>
+  <div class="stat"><div class="num">{{ run.purged_builds }}</div><div class="k">超期永久删除构建</div></div>
+  <div class="stat"><div class="num">{{ run.purged_logs }}</div><div class="k">永久删除日志条数</div></div>
   <div class="stat"><div class="num">{{ run.skipped_locked }}</div><div class="k">被保全锁住而跳过</div></div>
   <div class="stat"><div class="num">{{ run.skipped_preserved }}</div><div class="k">已保全而保留</div></div>
   <div class="stat"><div class="num">{{ run.remaining_eligible }}</div><div class="k">批次结束时剩余待清理</div></div>
 </div>
 
-<h2>实际删除的构建</h2>
+<h2>批次处理的构建（含恢复入口与截止时间）</h2>
 <div class="panel" style="padding:0; overflow-x:auto">
   <table>
-    <thead><tr><th>构建</th><th>项目</th><th>处理</th><th class="right">日志条数</th><th>原到期时间</th></tr></thead>
+    <thead><tr><th>构建</th><th>项目</th><th>处理 / 恢复</th><th class="right">日志条数</th><th>原到期时间</th></tr></thead>
     <tbody>
       {% for item in run['items'] %}
         <tr>
-          <td>{{ item.build_name }} <span class="hint">#{{ item.build_id }}</span></td>
-          <td>{{ item.project or '—' }}</td>
           <td>
-            {% if item.outcome == 'deleted' %}<span class="badge badge-done">已整组删除</span>
-            {% elif item.outcome == 'locked' %}<span class="badge badge-open">被保全事务锁住，跳过</span>
-            {% elif item.outcome == 'failed' %}<span class="badge badge-expired">删除失败</span>
-            {% else %}<span class="badge badge-safe">已保全，保留</span>{% endif %}
+            {% if item.recovery_state in ('recoverable', 'recovered', 'overdue') %}
+              <a href="{{ url_for('main.build_detail', build_id=item.build_id) }}">{{ item.build_name }}</a>
+            {% else %}{{ item.build_name }}{% endif %}
+            <span class="hint">#{{ item.build_id }}</span>
           </td>
+          <td>{{ item.project or '—' }}</td>
+          <td>{{ recovery_cell(item) }}</td>
           <td class="right">{{ item.log_count }}</td>
           <td class="nowrap">{{ item.expires_at|dt }}</td>
         </tr>
       {% else %}
-        <tr><td colspan="5" class="hint">该批次没有删除任何构建。</td></tr>
+        <tr><td colspan="5" class="hint">该批次没有处理任何构建。</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+<p class="hint" style="margin-top:10px">
+  说明：整组移出只在恢复窗口内可找回，恢复沿用原构建编号与链接，并自动转为已保全；
+  同一组只能恢复一次。超期未恢复的记录会提示超期，并由后续清理批次永久删除，本批次记录始终保留。
+</p>
 {% endblock %}

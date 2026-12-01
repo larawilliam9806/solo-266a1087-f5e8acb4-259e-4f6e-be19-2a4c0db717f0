@@ -41,6 +41,7 @@ def create_app(config: dict | None = None) -> Flask:
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
         DEFAULT_BATCH_LIMIT=int(os.environ.get("DEFAULT_BATCH_LIMIT", "5")),
         MAX_BATCH_LIMIT=int(os.environ.get("MAX_BATCH_LIMIT", "100")),
+        RECOVERY_WINDOW_HOURS=int(os.environ.get("RECOVERY_WINDOW_HOURS", "72")),
         DISPLAY_TZ=os.environ.get("DISPLAY_TZ", "Asia/Shanghai").strip(),
         SHOW_DEMO_HINTS=os.environ.get("SHOW_DEMO_HINTS", "1")
         in ("1", "true", "yes", "on"),
@@ -242,6 +243,7 @@ def index():
     builds = domain.load_builds(conn)
     stats = domain.fetch_stats(conn)
     open_guards = domain.list_open_guards(conn)
+    moved_out = domain.list_moved_out_builds(conn)
     runs = domain.fetch_runs(conn, limit=12)
     items = domain.fetch_run_items(conn, [r["id"] for r in runs])
     for run in runs:
@@ -252,9 +254,11 @@ def index():
         builds=builds,
         stats=stats,
         open_guards=open_guards,
+        moved_out=moved_out,
         runs=runs,
         default_limit=_clamp_limit(request.args.get("limit")),
         max_limit=int(current_app.config["MAX_BATCH_LIMIT"]),
+        recovery_window_hours=int(current_app.config["RECOVERY_WINDOW_HOURS"]),
     )
 
 
@@ -265,7 +269,8 @@ def build_detail(build_id: int):
     build = domain.fetch_build(conn, build_id)
     if build is None:
         abort(404)
-    logs = domain.fetch_logs(conn, build_id)
+    # 已移出操作台：原详情停止显示日志正文，只给出移出说明与恢复入口/截止时间。
+    logs = [] if build.is_moved_out else domain.fetch_logs(conn, build_id)
     with conn.cursor() as cur:
         cur.execute(
             "SELECT id, state, reason, actor, opened_at, resolved_at, resolved_by "
@@ -312,7 +317,10 @@ def guard_commit(build_id: int):
         conn.rollback()
         flash(str(exc), "error")
     else:
-        flash(result["message"], "warn" if result["status"] == "logs_cleaned" else "success")
+        if result["status"] == "committed":
+            flash(result["message"], "success")
+        else:  # logs_cleaned（已永久删除）/ logs_moved_out（已移出，可恢复）
+            flash(result["message"], "warn")
     return redirect(url_for("main.build_detail", build_id=build_id))
 
 
@@ -358,10 +366,15 @@ def guard_force_rollback(guard_id: int):
 @bp.route("/cleanup", methods=["POST"])
 @login_required
 def cleanup():
+    from flask import current_app
+
     limit = _clamp_limit(request.form.get("limit"))
     conn = get_conn()
     try:
-        outcome = domain.run_cleanup(conn, g.user["username"], limit)
+        outcome = domain.run_cleanup(
+            conn, g.user["username"], limit,
+            recovery_window_hours=int(current_app.config["RECOVERY_WINDOW_HOURS"]),
+        )
     except DomainError as exc:
         conn.rollback()
         flash(str(exc), "error")
@@ -373,9 +386,35 @@ def cleanup():
 
     flash(
         domain.post_cleanup_summary(outcome),
-        "success" if outcome.deleted else "warn",
+        "success" if outcome.moved_out else "warn",
     )
     return redirect(url_for("main.index", run=outcome.run_id))
+
+
+@bp.route("/builds/<int:build_id>/recover", methods=["POST"])
+@login_required
+def recover(build_id: int):
+    """整组恢复已移出的构建（同一组只能恢复一次，窗口内有效）。"""
+    conn = get_conn()
+    next_url = request.form.get("next") or ""
+    # 只允许站内相对路径。
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = url_for("main.build_detail", build_id=build_id)
+    try:
+        result = domain.recover_build(conn, build_id, g.user["username"])
+    except DomainError as exc:
+        conn.rollback()
+        flash(str(exc), "error")
+    else:
+        category = {
+            "recovered": "success",
+            "recovered_before": "warn",
+            "expired": "error",
+            "purged": "error",
+            "busy": "warn",
+        }.get(result["status"], "warn")
+        flash(result["message"], category)
+    return redirect(next_url)
 
 
 @bp.route("/cleanup/runs/<int:run_id>")

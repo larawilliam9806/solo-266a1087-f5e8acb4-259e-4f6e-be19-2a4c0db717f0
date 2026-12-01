@@ -51,6 +51,53 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(formatting.fmt_dt(value, shanghai), "2026-11-30 12:05")
 
 
+class RecoveryLifecycleTests(unittest.TestCase):
+    """BuildRow 回收生命周期判定（纯 dataclass，不依赖数据库）。"""
+
+    def _build(self, **kw):
+        from app.domain import BuildRow
+
+        base = dict(
+            id=1, name="b", project="p", branch=None, status="failed",
+            expires_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+            created_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+            log_count=3, total_bytes=24, guard=None, expired=True,
+            moved_out_at=None, moved_out_run_id=None, recover_deadline=None,
+            recovered_at=None, recovered_by=None, purged_at=None,
+        )
+        base.update(kw)
+        return BuildRow(**base)
+
+    def test_active_build_states(self):
+        b = self._build()
+        self.assertFalse(b.is_moved_out)
+        self.assertFalse(b.is_recovered)
+        self.assertFalse(b.recovery_expired)
+
+    def test_moved_out_within_window(self):
+        now = datetime.now(timezone.utc)
+        b = self._build(moved_out_at=now,
+                        recover_deadline=now + timedelta(hours=72))
+        self.assertTrue(b.is_moved_out)
+        self.assertFalse(b.is_recovered)
+        self.assertFalse(b.recovery_expired)
+
+    def test_moved_out_overdue(self):
+        now = datetime.now(timezone.utc)
+        b = self._build(moved_out_at=now - timedelta(hours=73),
+                        recover_deadline=now - timedelta(hours=1))
+        self.assertTrue(b.is_moved_out)
+        self.assertTrue(b.recovery_expired)
+
+    def test_recovered_build_is_not_moved_out_or_overdue(self):
+        now = datetime.now(timezone.utc)
+        b = self._build(moved_out_at=None, recover_deadline=None,
+                        recovered_at=now, recovered_by="oncall")
+        self.assertFalse(b.is_moved_out)
+        self.assertTrue(b.is_recovered)
+        self.assertFalse(b.recovery_expired)
+
+
 class SourceHygieneTests(unittest.TestCase):
     def test_all_modules_compile(self):
         for path in sorted((ROOT / "app").glob("*.py")) + [ROOT / "wsgi.py"]:
@@ -80,6 +127,9 @@ class SourceHygieneTests(unittest.TestCase):
         self.assertIn("log_count", build_fields)
         self.assertNotIn("first_log_expires_at", build_fields)
         self.assertIn("expired", build_fields)
+        # 回收生命周期字段
+        for name in ("moved_out_at", "recover_deadline", "recovered_at", "purged_at"):
+            self.assertIn(name, build_fields)
         for name in ("state", "actor", "reason", "opened_at"):
             self.assertIn(name, guard_fields)
 
@@ -132,7 +182,8 @@ class ConfigTests(unittest.TestCase):
     def test_compose_and_env_example_agree(self):
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         env = (ROOT / ".env.example").read_text(encoding="utf-8")
-        for key in ("SECRET_KEY", "APP_PORT", "SEED_DEMO", "DISPLAY_TZ"):
+        for key in ("SECRET_KEY", "APP_PORT", "SEED_DEMO", "DISPLAY_TZ",
+                    "RECOVERY_WINDOW_HOURS"):
             self.assertIn(key, compose)
             self.assertIn(key, env)
         self.assertIn("postgres:16-alpine", compose)
@@ -140,10 +191,18 @@ class ConfigTests(unittest.TestCase):
 
     def test_schema_declares_group_cleanup_rules(self):
         schema = (ROOT / "app" / "schema.sql").read_text(encoding="utf-8")
-        self.assertIn("ON DELETE CASCADE", schema)  # 整组删除
+        self.assertIn("ON DELETE CASCADE", schema)  # 整组删除（永久删除时级联）
         self.assertIn("guard_events_one_open", schema)  # 每构建最多一个 open 保全
-        self.assertIn("cleanup_run_items", schema)  # 记录实际删除的构建
+        self.assertIn("cleanup_run_items", schema)  # 记录处理的构建
         self.assertIn("outcome", schema)
+        # 回收机制字段与状态
+        for column in ("moved_out_at", "recover_deadline", "recovered_at",
+                       "recovered_by", "purged_at", "moved_out_run_id"):
+            self.assertIn(column, schema)
+        self.assertIn("auto_preserved", schema)
+        # 兼容既有数据卷的幂等迁移
+        self.assertIn("ADD COLUMN IF NOT EXISTS moved_out_at", schema)
+        self.assertIn("guard_events_state_check", schema)
 
     def test_schema_statements_are_well_formed(self):
         schema = (ROOT / "app" / "schema.sql").read_text(encoding="utf-8")
@@ -159,9 +218,10 @@ class ConfigTests(unittest.TestCase):
         tree = ast.parse(src)
         funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
         for name in (
-            "run_cleanup", "_delete_build", "begin_guard", "commit_guard",
+            "run_cleanup", "_move_out_build", "_purge_build", "recover_build",
+            "begin_guard", "commit_guard",
             "rollback_guard", "force_rollback_guard", "release_stale_open_guards",
-            "post_cleanup_summary", "fetch_run_items",
+            "post_cleanup_summary", "fetch_run_items", "list_moved_out_builds",
         ):
             self.assertIn(name, funcs)
 

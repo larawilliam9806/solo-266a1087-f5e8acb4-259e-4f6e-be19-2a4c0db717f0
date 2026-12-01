@@ -1,6 +1,11 @@
 {% macro build_state(b) -%}
-  {%- if b.guard and b.guard.state == 'open' -%}<span class="badge badge-open">保全事务进行中</span>
-  {%- elif b.guard and b.guard.state == 'committed' -%}<span class="badge badge-safe">已保全</span>
+  {%- if b.is_recovered -%}<span class="badge badge-safe">已恢复（自动保全）</span>
+  {%- elif b.is_moved_out -%}
+    {%- if b.recovery_expired -%}<span class="badge badge-expired">已移出 · 超期待永久删除</span>
+    {%- else -%}<span class="badge badge-done">已移出操作台 · 可恢复</span>
+    {%- endif -%}
+  {%- elif b.guard and b.guard.state == 'open' -%}<span class="badge badge-open">保全事务进行中</span>
+  {%- elif b.guard and b.guard.is_committed -%}<span class="badge badge-safe">已保全</span>
   {%- elif b.expired -%}<span class="badge badge-expired">待清理</span>
   {%- else -%}<span class="badge badge-ok">保留中</span>
   {%- endif -%}
@@ -9,13 +14,21 @@
 {% macro guard_badge(g) -%}
   {%- if g.state == 'open' -%}<span class="badge badge-open">进行中</span>
   {%- elif g.state == 'committed' -%}<span class="badge badge-safe">已提交</span>
+  {%- elif g.state == 'auto_preserved' -%}<span class="badge badge-safe">恢复后自动保全</span>
   {%- else -%}<span class="badge badge-done">已回滚</span>
   {%- endif -%}
 {%- endmacro %}
 
 {% macro build_actions(b) -%}
   <a class="btn btn-small" href="{{ url_for('main.build_detail', build_id=b.id) }}">查看</a>
-  {% if b.guard and b.guard.state == 'open' %}
+  {% if b.is_recovered %}
+    <span class="hint">已恢复，同一组不可再次恢复</span>
+  {% elif b.is_moved_out and not b.recovery_expired %}
+    <form class="inline" method="post" action="{{ url_for('main.recover', build_id=b.id) }}">
+      <input type="hidden" name="next" value="{{ url_for('main.index') }}">
+      <button class="btn-small btn-primary" type="submit">整组恢复</button>
+    </form>
+  {% elif b.guard and b.guard.state == 'open' %}
     {% if b.guard.actor == g.user.username %}
       <form class="inline" method="post" action="{{ url_for('main.guard_commit', build_id=b.id) }}">
         <button class="btn-small btn-primary" type="submit">提交保全</button>
@@ -26,10 +39,43 @@
     {% else %}
       <span class="hint">由 {{ b.guard.actor }} 持有</span>
     {% endif %}
-  {% elif not b.guard or b.guard.state != 'committed' %}
+  {% elif not b.is_moved_out and (not b.guard or not b.guard.is_committed) %}
     <form class="inline" method="post" action="{{ url_for('main.guard_begin', build_id=b.id) }}">
       <input type="hidden" name="reason" value="">
       <button class="btn-small" type="submit">开启保全</button>
     </form>
   {% endif %}
+{%- endmacro %}
+
+{# 批次详情 / 操作台快照表里一条移出记录的恢复状态徽标与操作 #}
+{% macro recovery_cell(item) -%}
+  {%- if item.outcome == 'moved_out' -%}
+    {%- if item.recovery_state == 'recoverable' -%}
+      <span class="badge badge-done">可恢复</span>
+      <form class="inline" method="post" action="{{ url_for('main.recover', build_id=item.build_id) }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn-small btn-primary" type="submit">整组恢复</button>
+      </form>
+      <div class="hint">恢复截止 {{ item.recover_deadline|dt }}</div>
+    {%- elif item.recovery_state == 'recovered' -%}
+      <span class="badge badge-safe">已恢复</span>
+      <div class="hint">{{ item.recovered_by or '系统' }} 于 {{ item.recovered_at|dt }} 恢复</div>
+      <a class="btn btn-small" href="{{ url_for('main.build_detail', build_id=item.build_id) }}">原链接查看</a>
+    {%- elif item.recovery_state == 'overdue' -%}
+      <span class="badge badge-expired">已超期，未恢复</span>
+      <div class="hint">截止 {{ item.recover_deadline|dt }}，下次清理将永久删除</div>
+    {%- elif item.recovery_state == 'purged' -%}
+      <span class="badge badge-expired">已永久删除</span>
+    {%- else -%}
+      <span class="hint">历史硬删除记录，不可恢复</span>
+    {%- endif -%}
+  {%- elif item.outcome == 'purged' -%}
+    <span class="badge badge-expired">超期已永久删除</span>
+  {%- elif item.outcome == 'locked' -%}
+    <span class="badge badge-open">被保全事务锁住，跳过</span>
+  {%- elif item.outcome == 'failed' -%}
+    <span class="badge badge-expired">处理失败（日志仍可查）</span>
+  {%- else -%}
+    <span class="badge badge-safe">已保全，保留</span>
+  {%- endif -%}
 {%- endmacro %}
