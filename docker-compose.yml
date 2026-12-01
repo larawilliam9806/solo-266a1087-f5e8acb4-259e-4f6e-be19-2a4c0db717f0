@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cleanup
+      POSTGRES_PASSWORD: cleanup_pw
+      POSTGRES_DB: cleanup
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cleanup -d cleanup"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://cleanup:cleanup_pw@db:5432/cleanup
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-me}
+      SEED_DEMO: ${SEED_DEMO:-1}
+      SHOW_DEMO_HINTS: ${SHOW_DEMO_HINTS:-1}
+      DEFAULT_BATCH_LIMIT: ${DEFAULT_BATCH_LIMIT:-5}
+      MAX_BATCH_LIMIT: ${MAX_BATCH_LIMIT:-100}
+      DISPLAY_TZ: ${DISPLAY_TZ:-Asia/Shanghai}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  pgdata:

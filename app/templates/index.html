@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "_macros.html" import build_state, build_actions %}
+{% block title %}操作台 · 构建日志清理{% endblock %}
+{% block content %}
+<h1>操作台</h1>
+<p class="sub">
+  清理按到期先后进行，每次整组删除「构建记录 + 全部日志」；开启保全事务的构建会被跳过，
+  下一批仍会检查。
+</p>
+
+<div class="grid stats">
+  <div class="stat"><div class="num">{{ stats.builds }}</div><div class="k">构建组总数</div></div>
+  <div class="stat"><div class="num">{{ stats.expired_builds }}</div><div class="k">已到期构建组</div></div>
+  <div class="stat"><div class="num">{{ stats.logs }}</div><div class="k">日志条数</div></div>
+  <div class="stat"><div class="num">{{ stats.open_guards }}</div><div class="k">进行中的保全事务</div></div>
+  <div class="stat"><div class="num">{{ stats.committed_guards }}</div><div class="k">已提交保全</div></div>
+  <div class="stat"><div class="num">{{ stats.protected_expired }}</div><div class="k">过期但受保全</div></div>
+</div>
+
+<div class="two-col" style="margin-top:18px">
+  <section class="panel">
+    <h2 style="margin-top:0">执行清理批次</h2>
+    <form method="post" action="{{ url_for('main.cleanup') }}" class="row">
+      <label for="limit">每批构建数上限</label>
+      <input id="limit" name="limit" type="number" min="1" max="{{ max_limit }}"
+             value="{{ default_limit }}" style="width:110px" required>
+      <button class="btn-primary" type="submit">开始清理</button>
+      <span class="hint">上限 {{ max_limit }}。被保全锁住的构建只跳过、不计入删除数，下一批会再检查。</span>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">进行中的保全事务</h2>
+    {% if open_guards %}
+      <ul class="plain">
+        {% for guard in open_guards %}
+          <li>
+            <a href="{{ url_for('main.build_detail', build_id=guard.build_id) }}">{{ guard.build_name }}</a>
+            <span class="hint">· {{ guard.actor }} · {{ guard.opened_at|dt }}</span>
+            {% if guard.reason %}<div class="hint">原因：{{ guard.reason }}</div>{% endif %}
+            {% if g.user.role == 'admin' %}
+              <form class="inline" method="post" action="{{ url_for('main.guard_force_rollback', guard_id=guard.guard_id) }}">
+                <button class="btn-small btn-danger" type="submit">强制回滚</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="hint">当前没有进行中的保全事务。</p>
+    {% endif %}
+  </section>
+</div>
+
+<h2>构建与日志</h2>
+<div class="panel" style="padding:0; overflow-x:auto">
+  <table>
+    <thead>
+      <tr>
+        <th>构建</th><th>项目 / 分支</th><th>结果</th><th class="right">日志</th>
+        <th class="nowrap">到期时间</th><th>剩余</th><th>状态</th><th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in builds %}
+        <tr class="{{ 'locked' if b.guard and b.guard.state == 'open' else ('safe' if b.guard and b.guard.state == 'committed' else ('dim' if not b.expired else '')) }}">
+          <td><a href="{{ url_for('main.build_detail', build_id=b.id) }}">{{ b.name }}</a>
+              <div class="hint">#{{ b.id }}</div></td>
+          <td>{{ b.project }}<div class="hint">{{ b.branch or '—' }}</div></td>
+          <td>{{ b.status|status_label }}</td>
+          <td class="right">{{ b.log_count }} 条<div class="hint">{{ b.total_bytes|size }}</div></td>
+          <td class="nowrap">{{ b.expires_at|dt }}</td>
+          <td class="nowrap">{{ b.expires_at|remaining }}</td>
+          <td>{{ build_state(b) }}</td>
+          <td>{{ build_actions(b) }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="8" class="hint">暂无构建。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2>最近的清理批次</h2>
+{% for run in runs %}
+  <div class="panel" style="margin-bottom:12px">
+    <div class="row">
+      <strong>批次 #{{ run.id }}</strong>
+      <span class="hint">{{ run.actor }} · {{ run.started_at|dt }} · 上限 {{ run.batch_limit }}</span>
+      <span class="spacer" style="flex:1"></span>
+      <a class="btn btn-small" href="{{ url_for('main.run_detail', run_id=run.id) }}">批次详情</a>
+    </div>
+    <p class="hint" style="margin:8px 0 6px">
+      删除 {{ run.deleted_builds }} 个构建 / {{ run.deleted_logs }} 条日志；
+      跳过被锁 {{ run.skipped_locked }}；保留已保全 {{ run.skipped_preserved }}；
+      剩余待清理 {{ run.remaining_eligible }}。
+    </p>
+    {% if run['items'] %}
+      <table>
+        <thead><tr><th>构建</th><th>项目</th><th>处理</th><th class="right">日志</th><th>原到期时间</th></tr></thead>
+        <tbody>
+        {% for item in run['items'] %}
+          <tr>
+            <td>{{ item.build_name }} <span class="hint">#{{ item.build_id }}</span></td>
+            <td>{{ item.project or '—' }}</td>
+            <td>
+              {% if item.outcome == 'deleted' %}<span class="badge badge-done">已删除</span>
+              {% elif item.outcome == 'locked' %}<span class="badge badge-open">被锁定跳过</span>
+              {% elif item.outcome == 'failed' %}<span class="badge badge-expired">失败</span>
+              {% else %}<span class="badge badge-safe">已保全保留</span>{% endif %}
+            </td>
+            <td class="right">{{ item.log_count }}</td>
+            <td class="nowrap">{{ item.expires_at|dt }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="hint">该批次没有处理任何构建。</p>
+    {% endif %}
+  </div>
+{% else %}
+  <p class="hint">尚未执行过清理批次。</p>
+{% endfor %}
+{% endblock %}

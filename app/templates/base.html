@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}构建日志清理操作台{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #f4f6f9; --panel: #fff; --ink: #16202b; --muted: #5d6b7a;
+      --line: #dde3ea; --accent: #2563eb; --accent-dark: #1d4ed8;
+      --danger: #b91c1c; --warn: #a16207; --ok: #15803d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--ink);
+      font: 14px/1.55 -apple-system, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header.topbar {
+      background: #0f172a; color: #e2e8f0; padding: 10px 22px;
+      display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    }
+    header.topbar .brand { font-weight: 600; font-size: 15px; }
+    header.topbar .spacer { flex: 1; }
+    header.topbar form { margin: 0; }
+    header.topbar a { color: #c7d2fe; }
+    .who { color: #94a3b8; }
+    main { max-width: 1240px; margin: 0 auto; padding: 22px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h2 { font-size: 16px; margin: 26px 0 10px; }
+    .sub { color: var(--muted); margin: 0 0 16px; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+    .grid { display: grid; gap: 14px; }
+    .stats { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    .stat .num { font-size: 22px; font-weight: 650; }
+    .stat .k { color: var(--muted); font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfd; }
+    tbody tr:last-child td { border-bottom: none; }
+    tr.locked td { background: #fff8e6; }
+    tr.safe td { background: #f0fdf4; }
+    tr.dim td { color: var(--muted); }
+    .table-wrap { padding: 0; overflow-x: auto; }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+    .badge-open { background: #fef3c7; color: #92400e; }
+    .badge-safe { background: #dcfce7; color: #166534; }
+    .badge-expired { background: #fee2e2; color: #991b1b; }
+    .badge-ok { background: #e0e7ff; color: #3730a3; }
+    .badge-done { background: #e2e8f0; color: #334155; }
+    button, .btn {
+      font: inherit; cursor: pointer; border-radius: 7px; padding: 6px 12px;
+      border: 1px solid var(--line); background: #fff; color: var(--ink);
+    }
+    button:hover { border-color: #b8c2cf; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-dark); }
+    .btn-danger { color: var(--danger); border-color: #f3c6c6; }
+    .btn-small { padding: 3px 9px; font-size: 12px; }
+    form.inline { display: inline; margin: 0; }
+    input[type=text], input[type=password], input[type=number] {
+      font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
+      background: #fff; color: var(--ink);
+    }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .flash { padding: 10px 14px; border-radius: 8px; margin-bottom: 10px; border: 1px solid; }
+    .flash.success { background: #f0fdf4; border-color: #bbf7d0; color: #14532d; }
+    .flash.warn { background: #fffbeb; border-color: #fde68a; color: #78350f; }
+    .flash.error { background: #fef2f2; border-color: #fecaca; color: #7f1d1d; }
+    .hint { color: var(--muted); font-size: 12px; }
+    pre.log {
+      background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px;
+      overflow-x: auto; margin: 0 0 6px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .muted { color: var(--muted); }
+    .right { text-align: right; }
+    .nowrap { white-space: nowrap; }
+    details summary { cursor: pointer; color: var(--accent); }
+    .login-wrap { max-width: 380px; margin: 70px auto; }
+    .login-wrap .panel { padding: 22px; }
+    .login-wrap h1 { margin-bottom: 16px; }
+    .login-wrap label { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 12px; }
+    .login-wrap input { width: 100%; }
+    .login-wrap button { width: 100%; margin-top: 18px; }
+    .two-col { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+    @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
+    ul.plain { list-style: none; padding: 0; margin: 0; }
+    ul.plain li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    ul.plain li:last-child { border-bottom: none; }
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">构建日志清理操作台</span>
+  <a href="{{ url_for('main.index') }}">操作台</a>
+  {% if g.user %}
+    <span class="spacer"></span>
+    <span class="who">{{ g.user.username }}{% if g.user.role == 'admin' %} · 管理员{% else %} · 值班员{% endif %}</span>
+    <form method="post" action="{{ url_for('main.logout') }}">
+      <button class="btn-small" type="submit">退出</button>
+    </form>
+  {% endif %}
+</header>
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <div class="flash {{ category }}">{{ message }}</div>
+    {% endfor %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

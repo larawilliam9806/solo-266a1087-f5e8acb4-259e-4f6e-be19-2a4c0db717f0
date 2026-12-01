@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}登录 · 构建日志清理操作台{% endblock %}
+{% block content %}
+<div class="login-wrap">
+  <div class="panel">
+    <h1>值班登录</h1>
+    {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+    <form method="post">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="btn-primary" type="submit">登录</button>
+    </form>
+    {% if config.SHOW_DEMO_HINTS %}
+      <p class="hint">演示账号：<code>admin / admin123</code>（管理员）、<code>oncall / oncall123</code>（值班员）。</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

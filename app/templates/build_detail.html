@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import build_state, guard_badge %}
+{% block title %}{{ build.name }} · 构建详情{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('main.index') }}">← 返回操作台</a></p>
+<h1>{{ build.name }} <span class="hint">#{{ build.id }}</span></h1>
+<p class="sub">
+  {{ build.project }} · {{ build.branch or '—' }} · {{ build.status|status_label }} ·
+  {{ build.log_count }} 条日志 / {{ build.total_bytes|size }}
+</p>
+
+<div class="two-col">
+  <section class="panel">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        状态：{{ build_state(build) }}
+        <div class="hint">构建到期：{{ build.expires_at|dt }}（{{ build.expires_at|remaining }}）</div>
+        <div class="hint">整组日志共 {{ build.log_count }} 条，删除时一起删除</div>
+      </div>
+      <div class="row">
+        {% if build.guard and build.guard.state == 'open' %}
+          {% if build.guard.actor == g.user.username %}
+            <form class="inline" method="post" action="{{ url_for('main.guard_commit', build_id=build.id) }}">
+              <button class="btn-primary" type="submit">提交保全</button>
+            </form>
+            <form class="inline" method="post" action="{{ url_for('main.guard_rollback', build_id=build.id) }}">
+              <button class="btn-danger" type="submit">回滚保全</button>
+            </form>
+          {% else %}
+            <span class="hint">保全事务由 {{ build.guard.actor }} 开启</span>
+          {% endif %}
+        {% elif build.guard and build.guard.state == 'committed' %}
+          <span class="hint">该组日志已保全，清理会整组跳过。</span>
+        {% else %}
+          <form method="post" action="{{ url_for('main.guard_begin', build_id=build.id) }}" class="row">
+            <input name="reason" type="text" placeholder="保全原因（可选，如工单号）" style="width:220px">
+            <button class="btn-primary" type="submit">开启保全事务</button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">保全事务记录</h2>
+    {% if history %}
+      <ul class="plain">
+        {% for h in history %}
+          <li>
+            {{ guard_badge(h) }} <span class="hint">#{{ h.id }}</span>
+            <div class="hint">{{ h.actor }} 开启于 {{ h.opened_at|dt }}
+              {% if h.resolved_at %}· {{ h.resolved_by }} 结束于 {{ h.resolved_at|dt }}{% endif %}
+            </div>
+            {% if h.reason %}<div class="hint">原因：{{ h.reason }}</div>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="hint">尚未对本次构建使用保全事务。</p>
+    {% endif %}
+  </section>
+</div>
+
+<h2>日志（整组 {{ logs|length }} 条）</h2>
+<div class="panel">
+  {% for log in logs %}
+    <div class="hint">#{{ log.seq }} · {{ log.bytes }} B · 到期 {{ log.expires_at|dt }}</div>
+    <pre class="log">{{ log.content }}</pre>
+  {% else %}
+    <p class="hint">该构建没有日志。</p>
+  {% endfor %}
+</div>
+{% endblock %}

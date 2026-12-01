@@ -1,0 +1,35 @@
+{% macro build_state(b) -%}
+  {%- if b.guard and b.guard.state == 'open' -%}<span class="badge badge-open">保全事务进行中</span>
+  {%- elif b.guard and b.guard.state == 'committed' -%}<span class="badge badge-safe">已保全</span>
+  {%- elif b.expired -%}<span class="badge badge-expired">待清理</span>
+  {%- else -%}<span class="badge badge-ok">保留中</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro guard_badge(g) -%}
+  {%- if g.state == 'open' -%}<span class="badge badge-open">进行中</span>
+  {%- elif g.state == 'committed' -%}<span class="badge badge-safe">已提交</span>
+  {%- else -%}<span class="badge badge-done">已回滚</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro build_actions(b) -%}
+  <a class="btn btn-small" href="{{ url_for('main.build_detail', build_id=b.id) }}">查看</a>
+  {% if b.guard and b.guard.state == 'open' %}
+    {% if b.guard.actor == g.user.username %}
+      <form class="inline" method="post" action="{{ url_for('main.guard_commit', build_id=b.id) }}">
+        <button class="btn-small btn-primary" type="submit">提交保全</button>
+      </form>
+      <form class="inline" method="post" action="{{ url_for('main.guard_rollback', build_id=b.id) }}">
+        <button class="btn-small btn-danger" type="submit">回滚</button>
+      </form>
+    {% else %}
+      <span class="hint">由 {{ b.guard.actor }} 持有</span>
+    {% endif %}
+  {% elif not b.guard or b.guard.state != 'committed' %}
+    <form class="inline" method="post" action="{{ url_for('main.guard_begin', build_id=b.id) }}">
+      <input type="hidden" name="reason" value="">
+      <button class="btn-small" type="submit">开启保全</button>
+    </form>
+  {% endif %}
+{%- endmacro %}
